@@ -10,6 +10,7 @@ import html
 import json
 import mimetypes
 from email.message import EmailMessage
+from legacyDistributionGuard import legacy_attachment,legacy_directory,legacy_inventory,legacy_matches
 
 
 SUPPORTED_CERTIFICATE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".pdf"}
@@ -117,11 +118,14 @@ def find_certificate_files(folder_path: str) -> list[Path]:
     if not folder.exists() or not folder.is_dir():
         raise ValueError("Selected certificate folder does not exist or is not a folder.")
 
-    files = [
-        path for path in folder.iterdir()
-        if path.is_file() and path.suffix.lower() in SUPPORTED_CERTIFICATE_EXTENSIONS
-    ]
-
+    with legacy_inventory(),legacy_directory(folder):
+        files = [
+            path for path in folder.iterdir()
+            if path.suffix.lower() in SUPPORTED_CERTIFICATE_EXTENSIONS and path.is_file()
+        ]
+        for path in files:
+            with legacy_attachment(path):
+                pass
     return sorted(files, key=lambda p: p.name.lower())
 
 
@@ -358,13 +362,17 @@ def get_gmail_service(
     client_secret_path: str = "client_secret.json",
     token_path: str = "gmail_token.json",
 ):
-    client_secret_file = Path(client_secret_path)
-    token_file = Path(token_path)
+    from legacyOAuth import OAuthPathError, oauth_paths, save_token
+
+    try:
+        client_secret_file, token_file = oauth_paths('gmail', client_secret_path, token_path)
+    except OAuthPathError as error:
+        raise GmailAuthError(str(error)) from error
 
     if not client_secret_file.exists():
         raise GmailAuthError(
             "client_secret.json was not found.\n\n"
-            "Please place your Google OAuth client secret file next to the app before sending emails."
+            f"Place the Desktop OAuth client JSON at {client_secret_file.resolve()} before sending emails."
         )
 
     try:
@@ -396,7 +404,10 @@ def get_gmail_service(
             )
             creds = flow.run_local_server(port=0)
 
-        token_file.write_text(creds.to_json(), encoding="utf-8")
+        try:
+            save_token(token_file, creds.to_json())
+        except OAuthPathError as error:
+            raise GmailAuthError(str(error)) from error
 
     return build("gmail", "v1", credentials=creds)
 
@@ -506,9 +517,6 @@ def send_email_with_attachment(
     attachment_path: str,
 ) -> str:
     attachment_file = Path(attachment_path)
-    if not attachment_file.exists():
-        raise FileNotFoundError(f"Attachment not found: {attachment_path}")
-
     mime_type, _ = mimetypes.guess_type(str(attachment_file))
     if mime_type is None:
         mime_type = "application/octet-stream"
@@ -523,7 +531,7 @@ def send_email_with_attachment(
     message.set_content(body)
     message.add_alternative(html_body, subtype="html")
 
-    with attachment_file.open("rb") as f:
+    with legacy_attachment(attachment_file) as f:
         attachment_data = f.read()
 
     message.add_attachment(
@@ -621,6 +629,7 @@ def split_already_sent_matches(
     return pending_matches, already_sent_matches
 
 
+@legacy_matches
 def send_matched_certificates(
     matches: list[dict],
     subject_template: str,

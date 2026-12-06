@@ -177,6 +177,69 @@ def test_already_open_email_dialog_rechecks_failed_generation_guard(monkeypatch,
     send.assert_not_called()
 
 
+@pytest.mark.parametrize("filename,expected,unexpected", [
+    ("draft.pdf", "Attachment not found", "official distribution workflow"),
+    ("GDG-2026-1234.pdf", "official distribution workflow", "Attachment not found"),
+])
+def test_legacy_email_dialog_distinguishes_missing_attachments_and_official_guard(
+    monkeypatch, tmp_path, filename, expected, unexpected
+):
+    import certificateDistribution
+
+    error, info = configure_batch(monkeypatch, tmp_path, ["Alex Johnson"])
+    widgets, text_widgets = MagicMock(), MagicMock()
+    def variable(value=""):
+        var = DummyVar()
+        var.set(value)
+        return var
+
+    widgets.StringVar.side_effect = variable
+    widgets.Entry.return_value.get.return_value = "Synthetic subject"
+    text_widgets.ScrolledText.return_value.get.return_value = "Synthetic body"
+    monkeypatch.setattr(GUI, "tk", widgets)
+    monkeypatch.setattr(GUI, "ttk", MagicMock())
+    monkeypatch.setattr(GUI, "scrolledtext", text_widgets)
+    monkeypatch.setattr(GUI, "CanvasProgressBar", MagicMock())
+    monkeypatch.setattr(GUI, "select_csv_file", lambda: "synthetic.csv")
+    monkeypatch.setattr(GUI, "select_certificates_folder", lambda: str(tmp_path))
+    monkeypatch.setattr(GUI.messagebox, "askyesno", Mock(return_value=True))
+    monkeypatch.setattr(GUI, "ensure_connected_gmail_account", Mock(return_value="sender@example.test"))
+    service = MagicMock()
+    get_service = Mock(return_value=service)
+    monkeypatch.setattr(certificateDistribution, "get_gmail_service", get_service)
+
+    attachment = tmp_path / filename
+    attachment.write_bytes(b"synthetic attachment")
+    match = dict(full_name="Alex Johnson", email="alex@example.test", status="matched",
+                 certificate_path=str(attachment))
+    recipient_report = dict(total_rows=1, eligible_count=1, recipients_count=1,
+                            skipped_not_checked_in=0, skipped_missing_name=0, skipped_missing_email=0)
+    match_report = dict(matched_count=1, missing_certificate_count=0,
+                       ambiguous_certificate_count=0, certificate_files_found=1)
+    monkeypatch.setattr(GUI, "read_recipients_from_file", Mock(return_value=([], recipient_report)))
+    monkeypatch.setattr(GUI, "match_certificates_to_recipients", Mock(return_value=([match], match_report)))
+    monkeypatch.setattr(GUI, "export_distribution_report", Mock(return_value="synthetic.csv"))
+
+    GUI.setup_gui()
+    def command(label):
+        return next(call.kwargs["command"] for call in widgets.Button.call_args_list
+                    if call.kwargs["text"] == label)
+
+    command("Select CSV File")()
+    command("Preview Email Distribution")()
+    attachment.unlink()
+    info.reset_mock()
+    command("Send Matched Emails")()
+
+    error.assert_called_once()
+    title, message = error.call_args.args
+    assert title == "Email sending failed"
+    assert expected in message and unexpected not in message
+    info.assert_not_called()
+    get_service.assert_not_called()
+    service.users.assert_not_called()
+
+
 def test_open_folder_does_not_crash_if_startfile_fails(monkeypatch):
     def fake_startfile(path):
         raise OSError("cannot open")

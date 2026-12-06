@@ -1,0 +1,9 @@
+# Historical rendering evidence is byte-exact; never normalize these archives.
+rendering/official-v2/*.source -text
+# Future rendering identity canonicalizes CRLF independently of checkout settings.
+officialProfile.py text eol=lf
+officialProfileV3.py text eol=lf
+officialRenderer.py text eol=lf
+certificateEditor.py text eol=lf
+# The shipped issuance example matches the serializer's exact LF output.
+samples/certificate_issuance_sample.csv text eol=lf

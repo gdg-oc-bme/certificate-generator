@@ -38,6 +38,16 @@ TEXT_COLOR = "#202124"
 WHITE = "#FFFFFF"
 LIGHT_BORDER = "#DADCE0"
 
+
+def _official_source_available(parent=None):
+    if getattr(sys,'frozen',False) or sys.platform!='win32':
+        messagebox.showerror('Official mode unavailable in packaged build',
+            'This executable supports offline drafts and guarded legacy distribution. '
+            'Official issuance/recovery requires the verified Windows source installation. '
+            'No registry request was made.',parent=parent)
+        return False
+    return True
+
 # Session-only guard: existing files do not certify a failed generation attempt.
 _failed_generation_folders: set[str] = set()
 
@@ -47,6 +57,13 @@ def _generation_folder_key(folder):
 
 
 def _allow_distribution(folder, parent=None, *, recursive=False):
+    from legacyDistributionGuard import check_legacy,LegacyGuardError
+    try:
+        check_legacy(folder,recursive=recursive)
+    except LegacyGuardError:
+        messagebox.showerror('Official distribution required',
+            'Known official or unverified artifacts must use Official mode distribution.',parent=parent)
+        return False
     key = _generation_folder_key(folder)
 
     def within(child, ancestor):
@@ -663,13 +680,18 @@ def upload_to_drive() -> None:
 
 def setup_gui() -> None:
     root = tk.Tk()
-    root.title("GDSCBME Certificate Generator")
+    root.withdraw()
+    app_title = "GDGoC BME Certificate Generator"
+    root.title(app_title)
     root.geometry("760x880")
-    root.minsize(700, 810)
+    root.minsize(620, 480)
     root.configure(bg=BG_COLOR)
 
-    root.columnconfigure(0, weight=0)
-    root.columnconfigure(1, weight=1)
+    from applicationShell import OfflineViewport
+    viewport = OfflineViewport(root, tk_module=tk, ttk_module=ttk, background=BG_COLOR)
+    form = viewport.form
+    form.columnconfigure(0, weight=0)
+    form.columnconfigure(1, weight=1)
 
     style = ttk.Style(root)
     style.theme_use("clam")
@@ -684,6 +706,10 @@ def setup_gui() -> None:
         padding=4,
     )
 
+    header = tk.Frame(form, bg=BG_COLOR)
+    header.grid(row=0, column=0, columnspan=2, sticky="ew", padx=20, pady=(12, 4))
+    header.columnconfigure(1, weight=1)
+
     logo_image = None
     logo_path = resource_path("logo.png")
     if logo_path.exists():
@@ -693,18 +719,41 @@ def setup_gui() -> None:
             logo_image = None
 
     if logo_image is not None:
-        logo_label = tk.Label(root, image=logo_image, bg=BG_COLOR)
+        logo_label = tk.Label(header, image=logo_image, bg=BG_COLOR)
         logo_label.image = logo_image
-        logo_label.grid(row=0, column=0, columnspan=2, pady=(20, 6))
     else:
         logo_label = tk.Label(
-            root,
-            text="GDSCBME Certificate Generator",
+            header,
+            text=app_title,
             bg=BG_COLOR,
             fg=TEXT_COLOR,
             font=("Helvetica", 14, "bold"),
+            wraplength=220,
+            justify="left",
         )
-        logo_label.grid(row=0, column=0, columnspan=2, pady=(10, 6))
+    logo_label.grid(row=0, column=0, sticky="w", padx=(0, 16))
+
+    def show_mode_selection():
+        from applicationShell import resize_on_monitor
+        resize_on_monitor(chooser.window, chooser.window.winfo_width(), chooser.window.winfo_height(),
+                          (700, 500), source=root, center=False)
+        root.withdraw()
+        chooser.window.deiconify()
+        chooser.window.lift()
+
+    navigation = tk.Frame(header, bg=BG_COLOR)
+    navigation.grid(row=0, column=1, sticky="ew")
+    for column, (title, caption, command, background, foreground) in enumerate((
+            ("Back to mode selection", "Choose Offline or Official mode", show_mode_selection, "#174EA6", WHITE),
+            ("Official mode", "Registry-confirmed certificates", lambda: open_official_mode(root), "#E8F0FE", "#174EA6"))):
+        navigation.columnconfigure(column, weight=1, uniform="mode")
+        tk.Button(navigation, text=title, command=command, bg=background, fg=foreground,
+                  activebackground="#D2E3FC", activeforeground="#174EA6", relief="flat",
+                  font=("Helvetica", 11, "bold"), cursor="hand2", padx=8, pady=6,
+                  highlightthickness=1, highlightbackground=BG_COLOR, highlightcolor="#174EA6",
+                  takefocus=True).grid(row=0, column=column, sticky="ew", padx=4)
+        tk.Label(navigation, text=caption, bg=BG_COLOR, fg=TEXT_COLOR, font=("Helvetica", 10)).grid(
+            row=1, column=column, pady=(3, 0), padx=4)
 
     filepath = tk.StringVar()
     selected_file_var = tk.StringVar(value="No file selected")
@@ -726,7 +775,7 @@ def setup_gui() -> None:
             selected_file_var.set("No file selected")
 
     csv_button = tk.Button(
-        root,
+        form,
         text="Select CSV File",
         command=select_csv_file_button,
         bg=GOOGLE_BLUE,
@@ -744,7 +793,7 @@ def setup_gui() -> None:
     csv_button.grid(row=1, column=0, columnspan=2, sticky="ew", padx=20, pady=(6, 10))
 
     selected_file_label = tk.Label(
-        root,
+        form,
         textvariable=selected_file_var,
         bg=BG_COLOR,
         fg="#6B7280",
@@ -756,14 +805,14 @@ def setup_gui() -> None:
     selected_file_label.grid(row=2, column=0, columnspan=2, sticky="w", padx=22, pady=(0, 4))
 
     event_title_label = tk.Label(
-        root,
+        form,
         text="Event Title (optional):",
         bg=BG_COLOR,
         fg=TEXT_COLOR,
         font=label_font,
     )
     event_title_entry = tk.Entry(
-        root,
+        form,
         width=40,
         bg=WHITE,
         fg=TEXT_COLOR,
@@ -774,14 +823,14 @@ def setup_gui() -> None:
     )
 
     event_date_label = tk.Label(
-        root,
+        form,
         text="Event Date (optional, DD/MM/YYYY):",
         bg=BG_COLOR,
         fg=TEXT_COLOR,
         font=label_font,
     )
     event_date_entry = tk.Entry(
-        root,
+        form,
         width=40,
         bg=WHITE,
         fg=TEXT_COLOR,
@@ -792,14 +841,14 @@ def setup_gui() -> None:
     )
 
     participant_name_label = tk.Label(
-        root,
+        form,
         text="Participant Name:",
         bg=BG_COLOR,
         fg=TEXT_COLOR,
         font=label_font,
     )
     participant_name_entry = tk.Entry(
-        root,
+        form,
         width=40,
         bg=WHITE,
         fg=TEXT_COLOR,
@@ -810,14 +859,14 @@ def setup_gui() -> None:
     )
 
     eligibility_label = tk.Label(
-        root,
+        form,
         text="Eligibility Mode:",
         bg=BG_COLOR,
         fg=TEXT_COLOR,
         font=label_font,
     )
     eligibility_menu = ttk.Combobox(
-        root,
+        form,
         textvariable=eligibility_var,
         values=["Checked-in only", "All registrants"],
         state="readonly",
@@ -826,14 +875,14 @@ def setup_gui() -> None:
     )
 
     output_format_label = tk.Label(
-        root,
+        form,
         text="Output Format:",
         bg=BG_COLOR,
         fg=TEXT_COLOR,
         font=label_font,
     )
     output_format_menu = ttk.Combobox(
-        root,
+        form,
         textvariable=output_format_var,
         values=["PDF", "JPG", "Both"],
         state="readonly",
@@ -842,13 +891,13 @@ def setup_gui() -> None:
     )
 
     progress_label = tk.Label(
-        root,
+        form,
         textvariable=progress_var,
         bg=BG_COLOR,
         fg=GOOGLE_BLUE,
         font=("Helvetica", 11, "bold"),
     )
-    progress_bar = CanvasProgressBar(root, height=22)
+    progress_bar = CanvasProgressBar(form, height=22)
     progress_bar["maximum"] = 100
     progress_bar["value"] = 0
 
@@ -1179,11 +1228,14 @@ def setup_gui() -> None:
                 )
                 return
 
+            # The packaged service resolves its own per-user paths. Only source
+            # launches override the service defaults with project-relative paths.
+            google_paths = {} if getattr(sys, 'frozen', False) else {
+                'client_secret_path': str(BASE_DIR / 'client_secret.json'),
+                'token_path': str(BASE_DIR / 'gmail_token.json'),
+            }
             try:
-                sender_email = ensure_connected_gmail_account(
-                    client_secret_path=str(resource_path("client_secret.json")),
-                    token_path=str(BASE_DIR / "gmail_token.json"),
-                )
+                sender_email = ensure_connected_gmail_account(**google_paths)
             except GmailAuthError as e:
                 messagebox.showerror("Gmail setup required", str(e), parent=window)
                 return
@@ -1218,9 +1270,8 @@ def setup_gui() -> None:
                     body_template=body,
                     event_title=event_title,
                     event_date=event_date,
-                    client_secret_path=str(resource_path("client_secret.json")),
-                    token_path=str(BASE_DIR / "gmail_token.json"),
                     report_output_path=send_report_path,
+                    **google_paths,
                 )
 
                 message = (
@@ -1364,7 +1415,7 @@ def setup_gui() -> None:
             messagebox.showerror("Distribution Error", f"Something went wrong:\n{e}")
 
     generate_button = tk.Button(
-        root,
+        form,
         text="Generate Certificates",
         command=generate_certificates_button,
         bg=GOOGLE_GREEN,
@@ -1382,7 +1433,7 @@ def setup_gui() -> None:
     generate_button.grid(row=10, column=0, columnspan=2, sticky="ew", padx=20, pady=8)
 
     preview_button = tk.Button(
-        root,
+        form,
         text="Preview Single Certificate",
         command=preview_single_certificate_button,
         bg=GOOGLE_YELLOW,
@@ -1400,7 +1451,7 @@ def setup_gui() -> None:
     preview_button.grid(row=11, column=0, columnspan=2, sticky="ew", padx=20, pady=8)
 
     single_generate_button = tk.Button(
-        root,
+        form,
         text="Generate Single Certificate",
         command=generate_single_certificate_button,
         bg=GOOGLE_BLUE,
@@ -1418,7 +1469,7 @@ def setup_gui() -> None:
     single_generate_button.grid(row=12, column=0, columnspan=2, sticky="ew", padx=20, pady=8)
 
     upload_button = tk.Button(
-        root,
+        form,
         text="Upload to Drive",
         command=upload_to_drive,
         bg=GOOGLE_RED,
@@ -1436,7 +1487,7 @@ def setup_gui() -> None:
     upload_button.grid(row=13, column=0, columnspan=2, sticky="ew", padx=20, pady=8)
 
     distribute_button = tk.Button(
-        root,
+        form,
         text="Preview Email Distribution",
         command=prepare_email_distribution_button,
         bg=GOOGLE_GREEN,
@@ -1453,8 +1504,41 @@ def setup_gui() -> None:
     )
     distribute_button.grid(row=14, column=0, columnspan=2, sticky="ew", padx=20, pady=(8, 20))
 
+    from applicationShell import ModeChooser, resize_on_monitor
+
+    def open_offline_mode():
+        root.update_idletasks()
+        resize_on_monitor(root, root.winfo_width(), root.winfo_height(), (620, 480),
+                          source=chooser.window, center=False)
+        chooser.window.withdraw()
+        root.deiconify()
+        root.lift()
+
+    def open_official_mode(source=None):
+        source = chooser.window if source is None else source
+        if not _official_source_available(source):
+            return
+        from officialUI import OfficialIssuanceWindow
+        official = OfficialIssuanceWindow(root)
+        resize_on_monitor(official.window, 500, 620, (380, 360), source=source, scale_to_dpi=True)
+        official.on_closing = lambda: resize_on_monitor(
+            chooser.window, chooser.window.winfo_width(), chooser.window.winfo_height(),
+            (700, 500), source=official.window, center=False)
+        source.withdraw()
+        def return_to_chooser(event):
+            if event.widget is official.window:
+                chooser.window.deiconify()
+                chooser.window.lift()
+        official.window.bind('<Destroy>', return_to_chooser, add='+')
+
+    root.withdraw()
+    chooser = ModeChooser(root, open_offline_mode, open_official_mode, root.destroy, tk_module=tk, ttk_module=ttk)
+    resize_on_monitor(chooser.window, 1000, 720, (700, 500))
     root.mainloop()
 
 
 if __name__ == "__main__":
-    setup_gui()
+    if sys.argv[1:2] == ['--offline-smoke']:
+        from packagingSmoke import main
+        sys.exit(main(sys.argv[2:], sys.modules[__name__]))
+    else:setup_gui()

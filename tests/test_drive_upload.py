@@ -271,3 +271,18 @@ def test_upload_folder_skips_junk_and_preserves_subfolders(tmp_path, monkeypatch
     queries = [item["q"] for item in service.files_api.list_queries]
     assert "name='John Doe.pdf' and 'folder_1' in parents" in queries
     assert "name='Jane\\'s Certificate.jpg' and 'id_subfolder' in parents" in queries
+
+
+def test_recursive_upload_never_uses_unvalidated_files_added_after_preparation(tmp_path,monkeypatch):
+    folder=tmp_path/'certs';folder.mkdir()
+    (folder/'draft.pdf').write_bytes(b'synthetic draft')
+    service=DummyService()
+    def authenticate():
+        (folder/'GDG-2026-1234.pdf').write_bytes(b'synthetic official code')
+        return service
+    monkeypatch.setattr(du,'Authenticate',authenticate)
+    monkeypatch.setattr(du,'CheckPermissions',lambda *args:True)
+    monkeypatch.setattr(du,'CreateFolder',lambda *args,**kwargs:'folder_1')
+    monkeypatch.setattr(du,'MediaFileUpload',DummyMediaFileUpload)
+    Upload(str(folder),'Certificates')
+    assert [call['body']['name'] for call in service.files_api.create_calls]==['draft.pdf']

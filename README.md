@@ -36,6 +36,27 @@ Operational documentation includes the [deployment procedure](infrastructure/sup
 [isolated recovery rehearsal](infrastructure/supabase/rehearsal/README.md).
 The reported successful registry-only rehearsal retains `safe_to_reopen=false`.
 
+# Official desktop workflow — Issue #16
+
+The startup chooser offers **Offline mode** for drafts, previews and guarded
+legacy distribution, and **Official mode** for registry-confirmed work.
+Official mode opens a compact sign-in window. After registry authorization,
+the sidebar provides **Overview**, **Generate**, **Regenerate**, **Issuance
+history**, **Distribution**, **Advanced recovery**, and **Settings**.
+Issuance requires validated preparation and explicit confirmation. Login and
+discovery perform no issuance.
+
+Desktop regressions use synthetic data and simulated services. Separate synthetic
+hosted and live Google acceptance is recorded in the [Issue #16 release readiness
+record](docs/release-readiness-16-8-8.md). Official work uses a verified Windows
+source installation with local NTFS storage for journals, staging and published
+artifacts. See the [official workflow guide](docs/official-workflows.md).
+
+**Legacy Offline Drive can make an existing private folder public by link.** It
+can reuse a folder with the same name and add an `anyone` reader permission.
+Avoid legacy Drive for existing folders or personal data pending separate
+remediation. The Official Drive workflow verifies owner-only destinations.
+
 # Features
 
 1. Generate certificates for all eligible participants from a CSV file.
@@ -121,12 +142,24 @@ git push
 
 # Running the Application
 
-Run the GUI with:
+From the repository root in Windows PowerShell, use either source entry point
+with the installed virtual environment.
 
-```bash
-python GUI.py
+```powershell
+.\.venv\Scripts\python.exe -B .\main.py
+.\.venv\Scripts\python.exe -B .\GUI.py
 ```
 
+Choose **Open offline mode** to use the workflow below. Choose **Open official
+mode** to sign in on a verified Windows source installation. The Windows
+executable opens the same chooser and explains the Official restriction if
+you select it. **Back to mode selection** in Offline and **Switch mode** in
+the Official workspace return to the chooser.
+
+On Windows, mode changes, sign-out and returns to the chooser preserve the
+display containing the active window and fit within its work area. Scroll the
+content on smaller windows. The Official sidebar and account header stay in
+place while each workflow scrolls.
 # How to Use
 
 ## Batch Generation from CSV
@@ -311,15 +344,25 @@ The app integrates with Google Drive for certificate uploads and Gmail for certi
 
 ## Google Authentication Files
 
-The project may create and use the following local auth files:
+For a source installation, supply `client_secret.json` in the project
+directory. The GUI uses the existing `token.json` for Drive and
+`gmail_token.json` for Gmail there.
 
-* `client_secret.json` — OAuth client credentials
-* `token.json` — Google Drive token
-* `gmail_token.json` — Gmail sending token
+The Windows executable uses the current user's Windows Local AppData Known
+Folder, normally `%LOCALAPPDATA%`. Create the following configuration directory
+and place the downloaded **Desktop OAuth client** JSON there as `client_secret.json`.
 
-These files must **not** be committed to the repository.
+```text
+%LOCALAPPDATA%\GDGoC-BME\CertificateGenerator\GoogleOAuth\config\client_secret.json
+```
 
-If you want to switch the Gmail sending account, delete `gmail_token.json` and sign in again when the app prompts you.
+The executable saves Gmail and Drive tokens separately as
+`GoogleOAuth\tokens\gmail_token.json` and `GoogleOAuth\tokens\drive_token.json`
+under the same application directory. These files persist across executable
+extracts and upgrades. Source tokens are never imported automatically.
+Keep configuration and tokens private. Never bundle or commit them.
+To change the Gmail account, remove the Gmail token for the installation
+you use and sign in again. Real OAuth acceptance for the executable is outstanding.
 
 ## Creating a Virtual Environment
 
@@ -434,11 +477,17 @@ The project includes automated tests for:
 * Gmail sending helpers
 * Google Drive upload logic
 
-Run all tests:
+Run the desktop regression tests in a fresh external directory.
 
-```bash
-pytest -v
+```powershell
+$env:PYTHONDONTWRITEBYTECODE = '1'
+$env:PYTEST_DISABLE_PLUGIN_AUTOLOAD = '1'
+$gdgTestTemp = Join-Path $env:TEMP ('gdg-desktop-' + [guid]::NewGuid().ToString('N'))
+.\.venv\Scripts\python.exe -B -m pytest -p no:cacheprovider --basetemp $gdgTestTemp tests
 ```
+
+The `tests` argument scopes collection to the desktop suite. Database scripts
+under `infrastructure/supabase/tests` use the separate registry test workflow.
 
 Run tests with coverage:
 
@@ -448,26 +497,26 @@ pytest --cov=GUI --cov=certificateEditor --cov=certificateDistribution --cov=dri
 
 # Building the Windows Executable
 
-To build the app as a Windows `.exe`, install PyInstaller:
+Use an already available PyInstaller installation to build the Windows executable.
+The executable supports offline drafts and guarded legacy distribution; official
+issuance/recovery requires the verified Windows source installation. See
+[rendering compatibility and packaging](docs/rendering-compatibility.md) for exact
+environment/font requirements, historical profiles and acceptance limitations.
 
-```bash
-pip install pyinstaller
-```
+Build with the checked-in spec and run the executable smoke test.
 
-Then build:
-
-```bash
-pyinstaller --onefile --windowed --name "GDG Certificate Generator" ^
-  --add-data "template_certificate_no_line.jpg:." ^
-  --add-data "Open_Sans/static/OpenSans-Bold.ttf:Open_Sans/static" ^
-  --add-data "Open_Sans/static/OpenSans-Regular.ttf:Open_Sans/static" ^
-  GUI.py
-```
-
-The built executable will appear in:
-
-```text
-dist/
+```powershell
+$gdgBuild = Join-Path $env:TEMP ('gdg-package-' + [guid]::NewGuid().ToString('N'))
+$env:PYINSTALLER_CONFIG_DIR = Join-Path $gdgBuild 'cache'
+$env:PYTHONDONTWRITEBYTECODE = '1'
+.\.venv\Scripts\python.exe -B -m PyInstaller --noconfirm --workpath (Join-Path $gdgBuild 'work') --distpath (Join-Path $gdgBuild 'dist') '.\GDG Certificate Generator.spec'
+$gdgExe = Join-Path $gdgBuild 'dist\GDG Certificate Generator.exe'
+$gdgSmoke = Join-Path $gdgBuild 'smoke'
+$gdgProcess = Start-Process -FilePath $gdgExe -ArgumentList ('--offline-smoke "' + $gdgSmoke + '"') -PassThru -WindowStyle Hidden
+if (-not $gdgProcess.WaitForExit(90000)) { throw "Executable smoke timed out (test PID $($gdgProcess.Id))" }
+$gdgReport = Join-Path $gdgSmoke 'smoke-result.json'
+if (Test-Path -LiteralPath $gdgReport) { Get-Content -LiteralPath $gdgReport }
+if ($gdgProcess.ExitCode -ne 0) { throw "Executable smoke exited with code $($gdgProcess.ExitCode)" }
 ```
 
 ## Feedback
