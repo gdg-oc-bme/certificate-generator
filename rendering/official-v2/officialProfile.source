@@ -1,0 +1,115 @@
+"""Explicit official overlay contract and verified immutable rendering inputs."""
+from copy import deepcopy
+from hashlib import sha256
+from io import BytesIO
+import os
+from pathlib import Path
+from types import SimpleNamespace
+
+from PIL import Image, ImageFont
+
+from reservationIntent import asset_manifest, render_profile, canonical, digest, _validate_assets, _fingerprint
+
+SOURCE_SHA = sha256(Path(__file__).read_bytes()).hexdigest()
+CONTRACT = {'version': 2, 'reference': [2048, 1447], 'origin': [115, 1385],
+    'bounds': [90, 1370, 1080, 1435], 'font_size': 24, 'font_role': 'latin_regular',
+    'color': [60, 64, 67], 'label': 'Certificate ID: ', 'jpg_quality': 95,
+    'pdf_canvas': [3508, 2480], 'pdf_dpi': 300, 'pdf_quality': 90,
+    'pdf_subsampling': 0, 'pdf_optimize': True}
+
+
+class OfficialRenderError(RuntimeError):
+    def __init__(self, code='unsupported_or_changed_assets'):
+        self.code = code
+        super().__init__('Official staging: ' + code)
+
+
+def _validate(assets):
+    if (not isinstance(assets, dict) or set(assets) != {'version','baseline','official','contract'}
+            or type(assets['version']) is not int or assets['version'] != 2 or assets['contract'] != CONTRACT):
+        raise OfficialRenderError()
+    _validate_assets(assets['baseline'])
+    if set(assets['official']) != {'officialProfile','officialRenderer'}:
+        raise OfficialRenderError()
+    import re
+    for entry in assets['official'].values():
+        if (set(entry) != {'path','sha256','bytes'} or not isinstance(entry['path'],str)
+                or not Path(entry['path']).is_absolute() or not isinstance(entry['sha256'],str)
+                or not re.fullmatch('[0-9a-f]{64}',entry['sha256'])
+                or type(entry['bytes']) is not int or entry['bytes'] <= 0):
+            raise OfficialRenderError()
+
+
+def official_profile(assets):
+    try:
+        _validate(assets)
+        identity={'version':2,'baseline_profile':render_profile(assets['baseline']),
+                  'contract':assets['contract'], 'official':{k:{f:v[f] for f in ('sha256','bytes')}
+                                                          for k,v in assets['official'].items()}}
+        return 'gdg-official-v2-' + digest(canonical(identity))
+    except (ValueError,TypeError,KeyError,AttributeError):
+        raise OfficialRenderError() from None
+
+
+def official_manifest(template_key):
+    try:
+        import officialRenderer
+        code={name:_fingerprint(Path(__file__).with_name(name+'.py'))
+              for name in ('officialProfile','officialRenderer')}
+        if code['officialProfile']['sha256'] != SOURCE_SHA or code['officialRenderer']['sha256'] != officialRenderer.SOURCE_SHA:
+            raise OfficialRenderError()
+        return {'version':2,'baseline':asset_manifest(template_key),'official':code,'contract':deepcopy(CONTRACT)}
+    except (OSError,ValueError,TypeError):
+        raise OfficialRenderError() from None
+
+
+class AssetSnapshot:
+    """Private byte snapshots, never reopened through mutable asset paths to draw."""
+    def __init__(self, assets, blobs):
+        self._assets, self._blobs = deepcopy(assets), blobs
+        self.profile = official_profile(assets)
+        baseline=assets['baseline']
+        namespace={'__file__':baseline['files']['renderer']['path'], '__name__':'gdg_frozen_baseline'}
+        exec(compile(blobs['renderer'],namespace['__file__'],'exec'),namespace)
+        paths={os.path.normcase(os.path.abspath(e['path'])):role for role,e in baseline['files'].items()}
+        def font(path,size,**kwargs):
+            role=paths.get(os.path.normcase(os.path.abspath(path)))
+            if role not in ('latin_bold','latin_regular','arabic_bold','arabic_regular'):
+                raise OfficialRenderError()
+            return ImageFont.truetype(BytesIO(blobs[role]),size,**kwargs)
+        namespace['ImageFont']=SimpleNamespace(truetype=font,Layout=ImageFont.Layout)
+        namespace['_load_font']=font
+        self.baseline=namespace
+
+    def template(self):
+        with Image.open(BytesIO(self._blobs['template'])) as source:
+            return source.convert('RGB')
+
+
+def snapshot_assets(assets):
+    """Verify current supported profile, then hash the exact bytes used to draw.
+
+    Replacement after capture cannot affect template/fonts/baseline functions.
+    Executable code paths must also match the currently loaded official modules.
+    """
+    try:
+        _validate(assets)
+        expected=official_manifest('template_certificate_no_line.jpg')
+        if official_profile(expected) != official_profile(assets):
+            raise OfficialRenderError()
+        blobs={}
+        for role,entry in assets['baseline']['files'].items():
+            if entry['path'] != expected['baseline']['files'][role]['path']:
+                raise OfficialRenderError()
+            data=Path(entry['path']).read_bytes()
+            if len(data)!=entry['bytes'] or sha256(data).hexdigest()!=entry['sha256']:
+                raise OfficialRenderError()
+            blobs[role]=data
+        for role,entry in assets['official'].items():
+            if entry['path'] != expected['official'][role]['path'] or _fingerprint(entry['path']) != entry:
+                raise OfficialRenderError()
+        return AssetSnapshot(assets,blobs)
+    except OfficialRenderError:
+        raise
+    except (OSError,ValueError,TypeError,KeyError,AttributeError):
+        raise OfficialRenderError() from None

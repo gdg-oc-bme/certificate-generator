@@ -593,17 +593,19 @@ def test_send_matched_certificates_raises_when_no_matched_rows():
 
 
 def test_send_matched_certificates_success_failure_and_report_export(monkeypatch, tmp_path):
+    for name in ('John Doe.pdf','Jane Smith.pdf'):
+        (tmp_path/name).write_bytes(b'synthetic attachment')
     matches = [
         {
             "full_name": "John Doe",
             "email": "john@example.com",
-            "certificate_path": "John Doe.pdf",
+            "certificate_path": str(tmp_path / "John Doe.pdf"),
             "status": "matched",
         },
         {
             "full_name": "Jane Smith",
             "email": "jane@example.com",
-            "certificate_path": "Jane Smith.pdf",
+            "certificate_path": str(tmp_path / "Jane Smith.pdf"),
             "status": "matched",
         },
         {
@@ -665,12 +667,13 @@ def test_send_matched_certificates_success_failure_and_report_export(monkeypatch
     assert len(exported["results"]) == 2
 
 
-def test_send_matched_certificates_without_report_output_does_not_export(monkeypatch):
+def test_send_matched_certificates_without_report_output_does_not_export(monkeypatch, tmp_path):
+    (tmp_path / 'John Doe.pdf').write_bytes(b'synthetic attachment')
     matches = [
         {
             "full_name": "John Doe",
             "email": "john@example.com",
-            "certificate_path": "John Doe.pdf",
+            "certificate_path": str(tmp_path / "John Doe.pdf"),
             "status": "matched",
         }
     ]

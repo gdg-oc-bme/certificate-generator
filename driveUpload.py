@@ -1,6 +1,8 @@
-import os
+from contextlib import ExitStack
 from pathlib import Path
+import sys
 from typing import Dict, Optional
+from legacyDistributionGuard import LegacyGuardError,legacy_attachment,legacy_directory,legacy_inventory
 
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
@@ -15,8 +17,8 @@ from google.auth.transport.requests import Request
 BASE_DIR = Path(__file__).resolve().parent
 
 SCOPES = ["https://www.googleapis.com/auth/drive"]
-CLIENT_SECRETS_FILE = BASE_DIR / "client_secret.json"
-TOKEN_FILE = BASE_DIR / "token.json"
+CLIENT_SECRETS_FILE = BASE_DIR / "client_secret.json" if not getattr(sys, 'frozen', False) else None
+TOKEN_FILE = BASE_DIR / "token.json" if not getattr(sys, 'frozen', False) else None
 
 SKIP_DIRS = {".git", ".venv", "venv", "__pycache__", ".pytest_cache"}
 SKIP_FILES = {"client_secret.json", "token.json", "credentials.json"}
@@ -38,21 +40,29 @@ def _escape_drive_q(value: str) -> str:
 def Authenticate():
     """
     Authenticate the user and return a Google Drive service object.
-    Stores OAuth token in TOKEN_FILE to avoid re-consent every run.
+    Uses the per-user Google OAuth store in the frozen application.
     """
+    from legacyOAuth import OAuthPathError, oauth_paths, save_token
+
+    try:
+        client_file, token_file = oauth_paths('drive', CLIENT_SECRETS_FILE, TOKEN_FILE)
+    except OAuthPathError as error:
+        raise DriveAuthError(str(error)) from error
     creds = None
+    store = False
 
     # Load existing token if available
-    if TOKEN_FILE.exists():
-        creds = Credentials.from_authorized_user_file(str(TOKEN_FILE), SCOPES)
+    if token_file.exists():
+        creds = Credentials.from_authorized_user_file(str(token_file), SCOPES)
 
     # Refresh expired token if possible
     if creds and creds.expired and creds.refresh_token:
         creds.refresh(Request())
+        store = bool(getattr(sys, 'frozen', False) and creds.valid)
 
     # If no valid creds, run OAuth flow
     if not creds or not creds.valid:
-        if not CLIENT_SECRETS_FILE.exists():
+        if not client_file.exists():
             raise DriveAuthError(
                 "Missing Google OAuth credentials (client_secret.json).\n\n"
                 "Create an OAuth Client ID (Desktop) in Google Cloud, download the JSON, "
@@ -60,11 +70,15 @@ def Authenticate():
                 "(same folder as driveUpload.py / main.py)."
             )
 
-        flow = InstalledAppFlow.from_client_secrets_file(str(CLIENT_SECRETS_FILE), SCOPES)
+        flow = InstalledAppFlow.from_client_secrets_file(str(client_file), SCOPES)
         creds = flow.run_local_server(port=0)
+        store = True
 
-        # Save token for next time
-        TOKEN_FILE.write_text(creds.to_json(), encoding="utf-8")
+    if store:
+        try:
+            save_token(token_file, creds.to_json())
+        except OAuthPathError as error:
+            raise DriveAuthError(str(error)) from error
 
     service = build("drive", "v3", credentials=creds)
     print("Authentication successful!")
@@ -178,8 +192,51 @@ def Upload(file_path: str, parent_folder_name: str):
     - Avoids uploading duplicates by checking if a file with same name already exists in the target Drive folder.
     Returns the Drive folder URL on success.
     """
-    service = Authenticate()
+    path = Path(file_path)
+    with legacy_inventory(), ExitStack() as pins:
+        entries = []
+        if path.is_dir():
+            pending = [path]
+            while pending:
+                directory = pending.pop()
+                pins.enter_context(legacy_directory(directory, recursive=True))
+                children, attachments = [], []
+                try:
+                    for item in directory.iterdir():
+                        if item.is_dir():
+                            if item.name not in SKIP_DIRS and not item.name.startswith("."):
+                                children.append(item)
+                        elif item.name not in SKIP_FILES and item.suffix.lower() in ALLOWED_EXTS:
+                            pins.enter_context(legacy_attachment(item))
+                            attachments.append(item)
+                except OSError:
+                    raise LegacyGuardError() from None
+                entries.append((directory, attachments))
+                pending.extend(reversed(children))
+        else:
+            pins.enter_context(legacy_attachment(path))
+        # Upload only the paths inventoried and pinned above.
+        return _upload_validated(path, parent_folder_name, entries)
 
+
+def _upload_file(service, local_path, folder_id):
+    filename = local_path.name
+    safe_name = _escape_drive_q(filename)
+    query = f"name='{safe_name}' and '{folder_id}' in parents"
+    results = service.files().list(q=query, fields="files(id)").execute()
+    if results.get("files", []):
+        print(f"File '{filename}' already exists. Skipping.")
+        return
+    # A publication may have entered inventory during a Drive call.
+    with legacy_attachment(local_path):
+        metadata = {"name": filename, "parents": [folder_id]}
+        media = MediaFileUpload(str(local_path), resumable=True)
+        uploaded = service.files().create(body=metadata, media_body=media).execute()
+        print(f"Uploaded {uploaded['name']}")
+
+
+def _upload_validated(path, parent_folder_name, entries):
+    service = Authenticate()
     try:
         if not CheckPermissions(service, ["owner", "writer"]):
             raise Exception("Insufficient permissions.")
@@ -193,70 +250,31 @@ def Upload(file_path: str, parent_folder_name: str):
         print(f"Drive folder link: {folder_url}")
 
         # Upload a folder (preserve structure)
-        if os.path.isdir(file_path):
-            base = Path(file_path)
+        if entries:
             folder_cache: Dict[str, str] = {"." : parent_folder_id}
 
-            for root, dirs, files in os.walk(file_path):
-                # prevent walking into unwanted folders
-                dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not d.startswith(".")]
-
-                root_path = Path(root)
-                rel_dir = os.path.relpath(root_path, base)
-                rel_dir = "." if rel_dir == "." else rel_dir.replace("\\", "/")
-
-                target_folder_id = _ensure_drive_subfolders(
-                    service=service,
-                    base_drive_folder_id=parent_folder_id,
-                    rel_dir=rel_dir if rel_dir != "." else "",
-                    folder_cache=folder_cache,
-                )
-
-                for filename in files:
-                    if filename in SKIP_FILES:
-                        continue
-
-                    ext = Path(filename).suffix.lower()
-                    if ext not in ALLOWED_EXTS:
-                        continue
-
-                    local_path = str(root_path / filename)
-
-                    # duplicate check in the correct Drive folder
-                    safe_name = _escape_drive_q(filename)
-                    query = f"name='{safe_name}' and '{target_folder_id}' in parents"
-                    results = service.files().list(q=query, fields="files(id)").execute()
-                    if results.get("files", []):
-                        print(f"File '{filename}' already exists. Skipping.")
-                        continue
-
-                    file_metadata = {"name": filename, "parents": [target_folder_id]}
-                    media = MediaFileUpload(local_path, resumable=True)
-
-                    uploaded = service.files().create(body=file_metadata, media_body=media).execute()
-                    print(f"Uploaded {uploaded['name']}")
+            for directory, attachments in entries:
+                with legacy_directory(directory, recursive=True):
+                    target_folder_id = _ensure_drive_subfolders(
+                        service=service,
+                        base_drive_folder_id=parent_folder_id,
+                        rel_dir="" if directory == path else directory.relative_to(path).as_posix(),
+                        folder_cache=folder_cache,
+                    )
+                for attachment in attachments:
+                    _upload_file(service, attachment, target_folder_id)
 
         # Upload a single file
         else:
-            filename = os.path.basename(file_path)
+            filename = path.name
             if filename in SKIP_FILES:
                 raise Exception("Refusing to upload a secret/token file.")
 
-            ext = Path(filename).suffix.lower()
+            ext = path.suffix.lower()
             if ext not in ALLOWED_EXTS:
                 raise Exception(f"File type not allowed: {ext}")
 
-            safe_name = _escape_drive_q(filename)
-            query = f"name='{safe_name}' and '{parent_folder_id}' in parents"
-            results = service.files().list(q=query, fields="files(id)").execute()
-            if results.get("files", []):
-                print(f"File '{filename}' already exists. Skipping.")
-            else:
-                file_metadata = {"name": filename, "parents": [parent_folder_id]}
-                media = MediaFileUpload(file_path, resumable=True)
-
-                uploaded = service.files().create(body=file_metadata, media_body=media).execute()
-                print(f"Uploaded {uploaded['name']}")
+            _upload_file(service, path, parent_folder_id)
 
         print("Process completed successfully!")
         return folder_url

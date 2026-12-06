@@ -14,6 +14,10 @@ See [READINESS.md](READINESS.md) for evidence and outstanding work,
 
 ## Development setup and deployment prerequisites
 
+The [owner's 2026-12-06 decisions](../../docs/release-readiness-16-8-8.md#owner-decisions-accepted-on-2026-12-06) authorize Issue #16 source merge preparation. Keep both existing registry gates disabled. Production issuance requires disposable hosted validation of the corrected abandonment path, production-owned infrastructure and an operator roster, verified Auth/gateway/database grants, protected backup and validated isolated restore, independent generation custody, reviewed recovery procedures and verified operator computers. Use local NTFS storage on verified Windows computers for Official work. Use issuer deactivation as the primary registry access revocation control. Broader Auth session revocation remains unverified.
+
+Before a planned generation rotation, reconcile unresolved operations across every issuer computer and preserve the original journals and evidence. The owner accepted the R2-02 availability restriction and deferred an administrator-attested resolution mechanism. Preserve unresolved operations and never bypass recovery protections. A recorded abandonment attempt, including pre-dispatch failure, blocks further issuance for that batch. Reconcile against authoritative status. An unsealed, still-reserved batch can be explicitly abandoned following fresh same-generation eligibility. For a sealed batch, follow the evidence and eligibility rules in the [recovery guide](../../docs/critical-recovery-remediation.md).
+
 Database tests need existing PostgreSQL 16+ binaries with pgcrypto, PowerShell and
 the project's Python venv. The README runner creates its own disposable loopback
 cluster. Apply timestamped migrations in order to an isolated development database.
